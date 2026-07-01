@@ -13,7 +13,10 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/input/input.h>
+#include <zephyr/device.h>
 #include <zmk/keymap.h>
+#include <zmk/event_manager.h>
+#include <zmk/events/position_state_changed.h>
 #include "pmw3610.h"
 
 #include <zephyr/logging/log.h>
@@ -546,19 +549,82 @@ static void pmw3610_async_init(struct k_work *work) {
 #if AUTOMOUSE_LAYER > 0
 struct k_timer automouse_layer_timer;
 static bool automouse_triggered = false;
+static uint8_t automouse_keepalive_count = 0;
+
+static bool automouse_position_is_keepalive(uint32_t position) {
+    const struct pixart_config *config = DEVICE_DT_INST_GET(0)->config;
+
+    for (size_t i = 0; i < config->automouse_keepalive_positions_len; i++) {
+        if (position == config->automouse_keepalive_positions[i]) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void start_automouse_layer_timer(void) {
+    k_timer_start(&automouse_layer_timer, K_MSEC(CONFIG_PMW3610_AUTOMOUSE_TIMEOUT_MS), K_NO_WAIT);
+}
+
+static void stop_automouse_layer_timer(void) { k_timer_stop(&automouse_layer_timer); }
 
 static void activate_automouse_layer() {
     automouse_triggered = true;
     zmk_keymap_layer_activate(AUTOMOUSE_LAYER);
-    k_timer_start(&automouse_layer_timer, K_MSEC(CONFIG_PMW3610_AUTOMOUSE_TIMEOUT_MS), K_NO_WAIT);
+    start_automouse_layer_timer();
 }
 
-static void deactivate_automouse_layer(struct k_timer *timer) {
+static void deactivate_automouse_layer_now(void) {
+    stop_automouse_layer_timer();
     automouse_triggered = false;
     zmk_keymap_layer_deactivate(AUTOMOUSE_LAYER);
 }
 
+static void deactivate_automouse_layer(struct k_timer *timer) {
+    if (automouse_keepalive_count > 0) {
+        return;
+    }
+
+    deactivate_automouse_layer_now();
+}
+
 K_TIMER_DEFINE(automouse_layer_timer, deactivate_automouse_layer, NULL);
+
+static int automouse_position_state_changed_listener(const zmk_event_t *eh) {
+    const struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);
+
+    if (ev == NULL) {
+        return ZMK_EV_EVENT_BUBBLE;
+    }
+
+    bool is_keepalive = automouse_position_is_keepalive(ev->position);
+
+    if (is_keepalive) {
+        if (ev->state) {
+            automouse_keepalive_count++;
+            if (automouse_triggered) {
+                stop_automouse_layer_timer();
+            }
+        } else if (automouse_keepalive_count > 0) {
+            automouse_keepalive_count--;
+            if (automouse_triggered && automouse_keepalive_count == 0) {
+                start_automouse_layer_timer();
+            }
+        }
+
+        return ZMK_EV_EVENT_BUBBLE;
+    }
+
+    if (ev->state && automouse_triggered && automouse_keepalive_count == 0) {
+        deactivate_automouse_layer_now();
+    }
+
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(pmw3610_automouse, automouse_position_state_changed_listener);
+ZMK_SUBSCRIPTION(pmw3610_automouse, zmk_position_state_changed);
 #endif
 
 static enum pixart_input_mode get_input_mode_for_current_layer(const struct device *dev) {
@@ -850,6 +916,8 @@ static int pmw3610_init(const struct device *dev) {
     static struct pixart_data data##n;                                                             \
     static int32_t scroll_layers##n[] = DT_PROP(DT_DRV_INST(n), scroll_layers);                    \
     static int32_t snipe_layers##n[] = DT_PROP(DT_DRV_INST(n), snipe_layers);                      \
+    static int32_t automouse_keepalive_positions##n[] =                                            \
+        DT_PROP(DT_DRV_INST(n), automouse_keepalive_positions);                                    \
     static const struct pixart_config config##n = {                                                \
         .irq_gpio = GPIO_DT_SPEC_INST_GET(n, irq_gpios),                                           \
         .bus =                                                                                     \
@@ -868,6 +936,9 @@ static int pmw3610_init(const struct device *dev) {
         .scroll_layers_len = DT_PROP_LEN(DT_DRV_INST(n), scroll_layers),                           \
         .snipe_layers = snipe_layers##n,                                                           \
         .snipe_layers_len = DT_PROP_LEN(DT_DRV_INST(n), snipe_layers),                             \
+        .automouse_keepalive_positions = automouse_keepalive_positions##n,                         \
+        .automouse_keepalive_positions_len =                                                       \
+            DT_PROP_LEN(DT_DRV_INST(n), automouse_keepalive_positions),                            \
     };                                                                                             \
                                                                                                    \
     DEVICE_DT_INST_DEFINE(n, pmw3610_init, NULL, &data##n, &config##n, POST_KERNEL,                \

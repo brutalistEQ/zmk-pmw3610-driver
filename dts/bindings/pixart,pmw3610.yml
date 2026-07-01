@@ -18,3 +18,7 @@ properties:
   automouse-layer:
     type: int
     default: -1
+  automouse-keepalive-positions:
+    type: array
+    default: []
+    description: "Key positions that keep the automatic mouse layer active while held"

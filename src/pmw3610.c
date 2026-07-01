@@ -571,14 +571,14 @@ static void stop_automouse_layer_timer(void) { k_timer_stop(&automouse_layer_tim
 
 static void activate_automouse_layer() {
     automouse_triggered = true;
-    zmk_keymap_layer_activate(AUTOMOUSE_LAYER);
+    zmk_keymap_layer_activate(AUTOMOUSE_LAYER, false);
     start_automouse_layer_timer();
 }
 
 static void deactivate_automouse_layer_now(void) {
     stop_automouse_layer_timer();
     automouse_triggered = false;
-    zmk_keymap_layer_deactivate(AUTOMOUSE_LAYER);
+    zmk_keymap_layer_deactivate(AUTOMOUSE_LAYER, false);
 }
 
 static void deactivate_automouse_layer(struct k_timer *timer) {
